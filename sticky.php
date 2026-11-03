@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Brandix PowerKit - Enterprise Agency Engine
  * Description: All-in-one professional agency utility: URL redirects & 404 log, cookie consent (Consent Mode v2), image optimizer, Sticky action buttons with detached labels, high-performance duplicator, 301 redirection manager with hit tracking, SEO alt tags, maintenance mode, advanced malware security lockdown, global email outcome logging, Google and Microsoft OAuth APIs, SMTP2GO API, Other SMTP, and multiple dynamic search & replace engine.
- * Version: 11.32
+ * Version: 11.35
  * Update URI: https://github.com
  * Requires at least: 6.2
  * Requires PHP: 7.4
@@ -31,7 +31,7 @@ function bx_client_ip() {
  * 1. Database Initialization & Schema Setup
  * Runs only on activation/version upgrade, not on every frontend request.
  */
-define('BX_POWERKIT_DB_VERSION', '11.32');
+define('BX_POWERKIT_DB_VERSION', '11.35');
 define('BX_POWERKIT_FILE', __FILE__);
 
 // Feature modules (each one checks its own on/off switch).
@@ -660,6 +660,12 @@ function bx_mail_send_mime($mime) {
     if (!$ok) {
         $code = $data['error']['code'] ?? $data['data']['error_code'] ?? '';
         $code = is_scalar($code) ? sanitize_text_field((string)$code) : '';
+        // Add the provider's own reason (e.g. SMTP2GO "failures" list or error text) so the cause is visible.
+        $why = [];
+        foreach ([$data['data']['error'] ?? null, $data['data']['failures'] ?? null, $data['error']['message'] ?? null] as $part) {
+            foreach ((array) $part as $p) if (is_scalar($p) && $p !== '') $why[] = sanitize_text_field((string) $p);
+        }
+        if ($why) $code .= ($code ? ' – ' : '') . substr(implode(' | ', array_unique($why)), 0, 300);
         // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- message is logged, and escaped wherever it is displayed.
         throw new RuntimeException(ucfirst($provider) . ' rejected or did not confirm the message (HTTP ' . $status . ($code ? ', ' . $code : '') . '). Check credentials, account permissions, verified sender and provider limits.');
     }
@@ -1214,10 +1220,6 @@ function sb_sanitize_all_options($input) {
     $clean['sticky_layout']   = in_array($input['sticky_layout'] ?? '', ['vertical', 'horizontal'], true) ? $input['sticky_layout'] : 'vertical';
     // Custom 404 page
     $clean['enable_404_page'] = !empty($input['enable_404_page']) ? 1 : 0;
-    // GitHub repo used for plugin updates (owner/repo)
-    $repo = trim((string) ($input['update_repo'] ?? ''));
-    $repo = preg_replace('#^https?://github\.com/#i', '', rtrim($repo, '/'));
-    $clean['update_repo'] = preg_match('#^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$#', $repo) ? $repo : '';
     $clean['p404_title']      = sanitize_text_field($input['p404_title'] ?? 'Page not found');
     $clean['p404_text']       = sanitize_textarea_field($input['p404_text'] ?? '');
     $clean['p404_button']     = sanitize_text_field($input['p404_button'] ?? 'Back to Home');
@@ -1419,7 +1421,6 @@ function sb_admin_dashboard_page() {
                     <a href="#security" data-tab="security"><span class="dashicons dashicons-shield"></span>Security</a>
                     <a href="#logs" data-tab="logs"><span class="dashicons dashicons-list-view"></span>Logs &amp; Activity</a>
                     <a href="#email" data-tab="email"><span class="dashicons dashicons-email-alt"></span>Email Delivery</a>
-                    <a href="#updates" data-tab="updates"><span class="dashicons dashicons-update"></span>Updates</a>
                 </nav>
                 <div class="bx-panels">
 
@@ -2121,39 +2122,6 @@ function sb_admin_dashboard_page() {
             <style>.bx-mailer-choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:12px}.bx-mailer-choice{padding:16px;border:1px solid #cbd5e1;border-radius:8px;cursor:pointer}.bx-mailer-choice:has(input:checked){border-color:#0074FD;background:#eff6ff}.bx-provider-panel{margin-top:20px;padding:20px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px}.bx-provider-panel[hidden],#bx-smtp-credentials[hidden]{display:none!important}@media(max-width:600px){.bx-mailer-choices,.bx-form-row{grid-template-columns:1fr}}</style>
 
 
-            <!-- Updates from GitHub -->
-            <div class="bx-card" data-tab="updates">
-                <div class="bx-header">
-                    <h2>Plugin Updates</h2>
-                    <span class="bx-badge">From GitHub</span>
-                </div>
-                <div class="bx-body">
-                    <?php $bx_last = get_option('bx_upd_last_check', []); $bx_const = defined('BX_POWERKIT_REPO'); ?>
-                    <div class="bx-grid-field">
-                        <div>
-                            <div class="bx-label-title">GitHub repository</div>
-                            <div class="bx-label-desc">Default: <code>brandixsoft/brandix-kit</code>. Leave empty to use it, or enter another <code>owner/repo</code>. New releases there show up as normal plugin updates on this site.<?php if ($bx_const): ?> <strong>Set in wp-config.php (BX_POWERKIT_REPO).</strong><?php endif; ?></div>
-                        </div>
-                        <input type="text" name="sb_options[update_repo]" class="bx-input" style="width:280px" placeholder="brandixsoft/brandix-kit" value="<?php echo esc_attr($bx_const ? BX_POWERKIT_REPO : ($options['update_repo'] ?? '')); ?>" <?php disabled($bx_const); ?>>
-                    </div>
-                    <div class="bx-grid-field">
-                        <div>
-                            <div class="bx-label-title">Status</div>
-                            <div class="bx-label-desc">
-                                Installed: <strong><?php echo esc_html(BX_POWERKIT_DB_VERSION); ?></strong>
-                                <?php if (!empty($bx_last['time'])): ?>
-                                    · Latest on GitHub: <strong><?php echo esc_html($bx_last['version'] ?: '—'); ?></strong>
-                                    · Checked <?php echo esc_html(human_time_diff($bx_last['time']) . ' ago'); ?>
-                                    <?php if (!empty($bx_last['error'])): ?><br><span style="color:#b91c1c"><?php echo esc_html($bx_last['error']); ?></span><?php endif; ?>
-                                <?php else: ?>
-                                    · Not checked yet.
-                                <?php endif; ?>
-                            </div>
-                        </div>
-                        <?php if (bx_upd_repo()): ?><a class="button" href="<?php echo esc_url(wp_nonce_url(admin_url('admin-post.php?action=bx_upd_check'), 'bx_upd_check')); ?>">Check now</a><?php endif; ?>
-                    </div>
-                </div>
-            </div>
                 <p><button type="submit" name="submit" class="bx-save">Save changes</button></p>
                 </div>
             </div>

@@ -4,7 +4,7 @@ Tags: sticky buttons, redirects, cookie consent, smtp, image optimization
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 11.31
+Stable tag: 11.35
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -31,6 +31,17 @@ Updates are delivered from the Brandix Soft GitHub repository.
 * intl-tel-input 17.0.8 (MIT licence) — https://github.com/jackocnr/intl-tel-input — bundled in assets/intl-tel-input for phone number validation.
 
 == Changelog ==
+
+= 11.35 =
+* Removed the Updates tab from the Brandix Kit dashboard. Updates always come from brandixsoft/brandix-kit and appear on the normal Plugins screen.
+
+= 11.34 =
+* Email test failures now show the provider's exact reason (for example SMTP2GO's failure message).
+
+= 11.33 =
+* Updates now come from the company repository brandixsoft/brandix-kit (sites still set to the old repo are switched automatically).
+* Clearer update errors: shows GitHub's real reason and waits out GitHub rate limits instead of retrying.
+* Optional BX_POWERKIT_GH_TOKEN constant for a higher GitHub API limit.
 
 = 11.31 =
 * Security and code-quality fixes from a WordPress Plugin Check audit (output escaping, prepared SQL, WordPress file functions).
