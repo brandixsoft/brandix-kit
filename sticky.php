@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Brandix PowerKit - Enterprise Agency Engine
  * Description: All-in-one professional agency utility: URL redirects & 404 log, cookie consent (Consent Mode v2), image optimizer, Sticky action buttons with detached labels, high-performance duplicator, 301 redirection manager with hit tracking, SEO alt tags, maintenance mode, advanced malware security lockdown, global email outcome logging, Google and Microsoft OAuth APIs, SMTP2GO API, Other SMTP, and multiple dynamic search & replace engine.
- * Version: 11.35
+ * Version: 11.36
  * Update URI: https://github.com
  * Requires at least: 6.2
  * Requires PHP: 7.4
@@ -31,7 +31,7 @@ function bx_client_ip() {
  * 1. Database Initialization & Schema Setup
  * Runs only on activation/version upgrade, not on every frontend request.
  */
-define('BX_POWERKIT_DB_VERSION', '11.35');
+define('BX_POWERKIT_DB_VERSION', '11.36');
 define('BX_POWERKIT_FILE', __FILE__);
 
 // Feature modules (each one checks its own on/off switch).
@@ -40,7 +40,16 @@ require_once __DIR__ . '/includes/cookie-consent.php';
 require_once __DIR__ . '/includes/image-optimizer.php';
 require_once __DIR__ . '/includes/bottom-nav.php';
 require_once __DIR__ . '/includes/page-404.php';
+require_once __DIR__ . '/includes/site-builder.php';
+require_once __DIR__ . '/includes/string-locator.php';
+require_once __DIR__ . '/includes/extras.php';
+require_once __DIR__ . '/includes/login-protection.php';
+require_once __DIR__ . '/includes/form-tools.php';
+require_once __DIR__ . '/includes/site-tools.php';
+require_once __DIR__ . '/includes/bulk-images.php';
+require_once __DIR__ . '/includes/svg-upload.php';
 require_once __DIR__ . '/includes/updater.php';
+require_once __DIR__ . '/includes/dashboard.php';
 
 function bx_powerkit_install_db() {
     global $wpdb;
@@ -132,6 +141,14 @@ function bx_powerkit_install_db() {
         KEY created_at (created_at)
     ) {$charset_collate};");
 
+    // Daily visitor counter: one row per anonymous visitor per day.
+    dbDelta("CREATE TABLE {$wpdb->prefix}bx_visits (
+        day date NOT NULL,
+        visitor char(32) NOT NULL,
+        views int(10) unsigned NOT NULL DEFAULT 1,
+        PRIMARY KEY  (day,visitor)
+    ) {$charset_collate};");
+
     if (function_exists('bx_redir_rebuild_cache')) bx_redir_rebuild_cache();
 
     // First install: save the same defaults the settings screen shows, so UI and behaviour match.
@@ -153,6 +170,7 @@ function bx_powerkit_default_options() {
         'enable_email_logging'  => 1,
         'enable_activity_log'   => 1,
         'enable_audit_log'      => 1,
+        'enable_form_submissions' => 1,
         'force_from_email'      => 1,
         'force_from_name'       => 1,
         'smtp_auth'             => 1,
@@ -169,6 +187,15 @@ function bx_powerkit_default_options() {
         'redirect_404_home'     => 0,
         'enable_cookie_consent' => 0, // needs the client's policy link first
         'enable_bottom_nav'     => 0,
+        'enable_site_builder'   => 0,
+        'enable_string_locator' => 0,
+        'enable_form_captcha'   => 0, // needs Cloudflare keys first
+        'enable_login_protection' => 0,
+        'enable_code_box'       => 0,
+        'enable_schema'         => 0,
+        'enable_svg_upload'     => 0,
+        'enable_mail_alert'     => 1,
+        'enable_visitor_stats'  => 1,
         'enable_image_optimizer'=> 1,
         'img_max_dimension'     => 2048,
         'img_quality'           => 82,
@@ -182,13 +209,24 @@ add_action('plugins_loaded', function() {
 /**
  * 2. Core Security & File Lockdown Enforcement
  */
-add_action('init', function() {
-    $options = get_option('sb_options', []);
-    if (!empty($options['file_lockdown'])) {
-        if (!defined('DISALLOW_FILE_MODS')) define('DISALLOW_FILE_MODS', true);
-        if (!defined('DISALLOW_FILE_EDIT')) define('DISALLOW_FILE_EDIT', true);
-    }
-});
+function bx_file_lockdown_on() {
+    return !empty(get_option('sb_options', [])['file_lockdown']);
+}
+add_action('plugins_loaded', function() {
+    if (!bx_file_lockdown_on()) return;
+    if (!defined('DISALLOW_FILE_MODS')) define('DISALLOW_FILE_MODS', true);
+    if (!defined('DISALLOW_FILE_EDIT')) define('DISALLOW_FILE_EDIT', true);
+}, 1);
+// Enforce even when wp-config.php (or the host) already defines these constants as false.
+add_filter('file_mod_allowed', function($allowed) {
+    return bx_file_lockdown_on() ? false : $allowed;
+}, 99);
+add_filter('map_meta_cap', function($caps, $cap) {
+    if (!bx_file_lockdown_on()) return $caps;
+    $blocked = ['edit_plugins', 'edit_themes', 'edit_files', 'install_plugins', 'install_themes',
+        'update_plugins', 'update_themes', 'update_core', 'delete_plugins', 'delete_themes', 'upload_plugins', 'upload_themes'];
+    return in_array($cap, $blocked, true) ? ['do_not_allow'] : $caps;
+}, 99, 2);
 
 /**
  * 2.1 Advanced Malware & Uploads Hardening Protection
@@ -727,60 +765,6 @@ add_action('template_redirect', function() {
 }, 2);
 
 /**
- * 9. SEO Trailing Slash Sanitizer & Canonical Sync
- */
-add_action('init', function() {
-    $options = get_option('sb_options', []);
-    if (empty($options['remove_trailing_slash']) || is_admin()) return;
-
-    add_action('template_redirect', function() {
-        if (is_admin() || is_front_page() || is_home()) return;
-        // Never 301 a form POST — browsers would drop the submitted data.
-        $method = bx_request_method();
-        if (!in_array($method, ['GET', 'HEAD'], true)) return;
-
-        $request_uri = bx_request_uri();
-        $path = wp_parse_url($request_uri, PHP_URL_PATH);
-        $query = wp_parse_url($request_uri, PHP_URL_QUERY);
-
-        $home_path = wp_parse_url(home_url(), PHP_URL_PATH) ?: '';
-        $trimmed_home = untrailingslashit($home_path);
-
-        if ($path !== '/' && $path !== $trimmed_home . '/' && substr($path, -1) === '/') {
-            $new_path = rtrim($path, '/');
-            // Build from the configured home URL (not the Host header) so proxies/CDNs can't send users to wp-admin.
-            $home = wp_parse_url(home_url());
-            $redirect_url = ($home['scheme'] ?? 'https') . '://' . ($home['host'] ?? '') . (isset($home['port']) ? ':' . $home['port'] : '') . $new_path;
-
-            if (!empty($query)) $redirect_url .= '?' . $query;
-            wp_safe_redirect($redirect_url, 301);
-            exit;
-        }
-    }, 1);
-
-    add_filter('user_trailingslashit', function($url, $type_of_url) {
-        if ($url === home_url('/') || $url === home_url()) return $url;
-        return untrailingslashit($url);
-    }, 99, 2);
-
-    // Keep SEO plugin/core canonicals in sync with the no-trailing-slash policy.
-    add_filter('wpseo_canonical', function($url) {
-        if ($url === home_url('/') || $url === home_url()) return $url;
-        return untrailingslashit($url);
-    }, 99);
-
-    add_filter('rank_math/frontend/canonical', function($url) {
-        if ($url === home_url('/') || $url === home_url()) return $url;
-        return untrailingslashit($url);
-    }, 99);
-
-    add_filter('get_canonical_url', function($url) {
-        if ($url === home_url('/') || $url === home_url()) return $url;
-        return untrailingslashit($url);
-    }, 99);
-});
-
-/**
  * 10. Automated Image SEO Alt Text Generator
  */
 add_action('add_attachment', function($post_ID) {
@@ -852,36 +836,51 @@ add_action('template_redirect', function() {
  * 12. Smart Regional Phone Field Validation Helper
  */
 function bds_get_current_form_region() {
-    $locale = get_locale();
-    $config = ['country_code' => 'us', 'dial_code' => '1', 'min_digits' => 10];
-    if ($locale === 'en_GB') {
-        $config = ['country_code' => 'gb', 'dial_code' => '44', 'min_digits' => 10];
+    $region = get_option('sb_options', [])['phone_region'] ?? 'auto';
+    if ($region === 'auto') {
+        $locales = ['en_GB' => 'gb', 'en_US' => 'us'];
+        $region = $locales[get_locale()] ?? 'any';
     }
-    return $config;
+    $configs = [
+        'gb'  => ['country_code' => 'gb', 'dial_code' => '44', 'min_digits' => 10],
+        'us'  => ['country_code' => 'us', 'dial_code' => '1', 'min_digits' => 10],
+        'any' => ['country_code' => '', 'dial_code' => '', 'min_digits' => 7],
+    ];
+    return $configs[$region] ?? $configs['any'];
+}
+
+/**
+ * Server-side phone check shared by the Elementor Pro form and the Brandix Form.
+ * Returns an error message, or '' when the number is fine (or the check is off / field empty).
+ */
+function bds_phone_validation_error($value) {
+    $options = get_option('sb_options', []);
+    if (empty($options['phone_validation'])) return '';
+    $clean_value = preg_replace('/[^0-9]/', '', (string) $value);
+    // Empty optional field: let the form's own "required" rule decide.
+    if ($clean_value === '') return '';
+    $region = bds_get_current_form_region();
+    if (strlen($clean_value) < $region['min_digits']) {
+        if ($region['country_code'] === '') return __('Please enter a valid phone number.', 'brandix-sticky');
+        return ($region['country_code'] === 'gb') ? __('Please enter a valid UK phone number.', 'brandix-sticky') : __('Please enter a valid US phone number.', 'brandix-sticky');
+    }
+    return '';
 }
 
 add_filter('elementor_pro/forms/validation/tel', function($field, $record, $ajax_handler) {
-    $options = get_option('sb_options', []);
-    if (empty($options['phone_validation'])) return;
-
-    $value = $field['value'];
-    $clean_value = preg_replace('/[^0-9]/', '', $value);
-    $region = bds_get_current_form_region();
-    // Empty optional field: let Elementor's own "required" rule decide.
-    if ($clean_value === '') return;
-
-    if (strlen($clean_value) < $region['min_digits']) {
-        $error_msg = ($region['country_code'] === 'gb') ? __('Please enter a valid UK phone number.', 'brandix-sticky') : __('Please enter a valid US phone number.', 'brandix-sticky');
-        $ajax_handler->add_error($field['id'], $error_msg);
-    }
+    $error_msg = bds_phone_validation_error($field['value']);
+    if ($error_msg !== '') $ajax_handler->add_error($field['id'], $error_msg);
 }, 10, 3);
 
 add_action('wp_footer', function() {
     $options = get_option('sb_options', []);
     if (empty($options['phone_validation'])) return;
-    if (!did_action('elementor_pro/init') || (class_exists('\Elementor\Plugin') && \Elementor\Plugin::$instance->editor->is_edit_mode())) return;
+    // Works with the Elementor Pro form and the Brandix Form widget (free Elementor), so only Elementor itself is needed.
+    if (!did_action('elementor/loaded') || (class_exists('\Elementor\Plugin') && \Elementor\Plugin::$instance->editor->is_edit_mode())) return;
 
     $region = bds_get_current_form_region();
+    // "Any country" has no fixed flag or format: only the server's minimum-length check applies.
+    if ($region['country_code'] === '') return;
     ?>
     <script>
     (function() {
@@ -943,8 +942,9 @@ add_action('wp_footer', function() {
     <style>
     .iti { width: 100% !important; display: inline-flex !important; align-items: center !important; position: relative !important; }
     .iti__selected-flag { pointer-events: none !important; cursor: default !important; background-color: #ffffff !important; padding: 4px 8px !important; margin-left: 6px !important; border-radius: 4px !important; height: 28px !important; display: flex !important; align-items: center !important; justify-content: center !important; position: absolute !important; top: 50% !important; transform: translateY(-50%) !important; z-index: 5 !important; }
-    .elementor-field-type-tel input[type='tel'] { padding-left: 80px !important; }
-    .iti__selected-dial-code { color: #111111 !important; font-weight: 600 !important; margin-left: 5px !important; font-size: 13px !important; }
+    .elementor-field-type-tel input[type='tel'], .bx-type-tel input[type='tel'] { padding-left: 80px !important; }
+    .bx-type-tel .iti { display: flex !important; }
+    .iti__selected-dial-code { color: #111111 !important; font-weight: 600 !important; margin-left: 5px !important; font-size: 13px !important; font-family:cursive; }
     .iti__arrow { display: none !important; }
     </style>
     <?php
@@ -1139,14 +1139,21 @@ add_action('admin_init', function() {
     register_setting('sb_settings_group', 'sb_options', ['sanitize_callback' => 'sb_sanitize_all_options']);
 });
 
+/** Plain single-line text that keeps URL encoding such as %20 (sanitize_text_field() removes it). */
+function bx_sanitize_replace_value($value) {
+    if (!is_scalar($value)) return '';
+    $value = wp_strip_all_tags(wp_check_invalid_utf8((string) $value));
+    return trim(preg_replace('/[\r\n\t\0]+/', ' ', $value));
+}
+
 function sb_sanitize_all_options($input) {
     $clean = [];
     $clean['enable_sticky_buttons'] = !empty($input['enable_sticky_buttons']) ? 1 : 0;
     $clean['enable_duplicator']     = !empty($input['enable_duplicator']) ? 1 : 0;
     $clean['enable_redirection']    = !empty($input['enable_redirection']) ? 1 : 0;
-    $clean['remove_trailing_slash'] = !empty($input['remove_trailing_slash']) ? 1 : 0;
     $clean['auto_alt_tag']          = !empty($input['auto_alt_tag']) ? 1 : 0;
     $clean['phone_validation']      = !empty($input['phone_validation']) ? 1 : 0;
+    $clean['phone_region']          = in_array($input['phone_region'] ?? '', ['auto', 'gb', 'us', 'any'], true) ? $input['phone_region'] : 'auto';
     $clean['maintenance_mode']      = !empty($input['maintenance_mode']) ? 1 : 0;
     $clean['file_lockdown']         = !empty($input['file_lockdown']) ? 1 : 0;
     
@@ -1162,6 +1169,11 @@ function sb_sanitize_all_options($input) {
     $clean['redirect_404_home']      = !empty($input['redirect_404_home']) ? 1 : 0;
     $clean['enable_cookie_consent']  = !empty($input['enable_cookie_consent']) ? 1 : 0;
     $clean['enable_bottom_nav']      = !empty($input['enable_bottom_nav']) ? 1 : 0;
+    $clean['enable_site_builder']    = !empty($input['enable_site_builder']) ? 1 : 0;
+    $clean['enable_string_locator']  = !empty($input['enable_string_locator']) ? 1 : 0;
+    foreach (['enable_form_captcha', 'enable_login_protection', 'enable_code_box', 'enable_schema', 'enable_svg_upload', 'enable_mail_alert', 'enable_visitor_stats'] as $key) {
+        $clean[$key] = !empty($input[$key]) ? 1 : 0;
+    }
     $clean['enable_image_optimizer'] = !empty($input['enable_image_optimizer']) ? 1 : 0;
     $clean['img_max_dimension']      = min(6000, absint($input['img_max_dimension'] ?? 2048));
     if ($clean['img_max_dimension'] > 0 && $clean['img_max_dimension'] < 600) $clean['img_max_dimension'] = 600; // avoid accidental tiny images
@@ -1172,11 +1184,11 @@ function sb_sanitize_all_options($input) {
     $clean['replace_rules'] = [];
     if (!empty($input['replace_rules']) && is_array($input['replace_rules'])) {
         foreach ($input['replace_rules'] as $rule) {
-            $s = trim($rule['search'] ?? '');
+            $s = bx_sanitize_replace_value($rule['search'] ?? '');
             if (empty($s)) continue;
             $clean['replace_rules'][] = [
-                'search'  => sanitize_text_field($s),
-                'replace' => sanitize_text_field($rule['replace'] ?? '')
+                'search'  => $s,
+                'replace' => bx_sanitize_replace_value($rule['replace'] ?? '')
             ];
         }
     }
@@ -1186,8 +1198,9 @@ function sb_sanitize_all_options($input) {
     $clean['enable_activity_log']   = !empty($input['enable_activity_log']) ? 1 : 0;
     $clean['enable_geolocation']    = !empty($input['enable_geolocation']) ? 1 : 0;
     $clean['enable_audit_log']      = !empty($input['enable_audit_log']) ? 1 : 0;
+    $clean['enable_form_submissions'] = !empty($input['enable_form_submissions']) ? 1 : 0;
     $clean['store_email_content']   = !empty($input['store_email_content']) ? 1 : 0;
-    $clean['log_retention_days']    = in_array((int)($input['log_retention_days'] ?? 90), [30,60,90], true) ? (int)$input['log_retention_days'] : 90;
+    $clean['log_retention_days']    = in_array((int)($input['log_retention_days'] ?? 90), [30,60,90], true) ? (int)($input['log_retention_days'] ?? 90) : 90;
 
     // Provider settings. Keep legacy SMTP keys to allow seamless upgrades.
     $old = get_option('sb_options', []);
@@ -1310,245 +1323,29 @@ function sb_admin_dashboard_page() {
     wp_enqueue_script('jquery-ui-sortable');
     wp_enqueue_media();
     ?>
-    <style>
-        /* Brandix Kit admin: clean, minimal layout with a left tab menu */
-        body, #wpwrap, #wpcontent { background: #f6f7f9; }
-        .bx-wrap { max-width: 1180px; margin: 20px 20px 40px 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; }
-        .bx-wrap * { box-sizing: border-box; }
-        .bx-topbar { position: sticky; top: 32px; z-index: 50; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 20px; margin-bottom: 20px; background: #ffffff; border: 1px solid #e5e7eb; border-radius: 14px; box-shadow: 0 1px 2px rgba(15,23,42,.04); }
-        .bx-brand { display: flex; align-items: center; gap: 12px; }
-        .bx-logo { display: flex; align-items: center; justify-content: center; width: 38px; height: 38px; border-radius: 10px; background: #0f172a; color: #ffffff; font-weight: 800; font-size: 18px; }
-        .bx-brand strong { display: block; font-size: 16px; line-height: 1.2; }
-        .bx-brand small { color: #64748b; font-size: 12px; }
-        .bx-save { border: 0; border-radius: 10px; padding: 10px 22px; background: #0074FD; color: #ffffff; font-size: 14px; font-weight: 600; cursor: pointer; transition: background .2s ease; }
-        .bx-save:hover { background: #005fd1; }
-        .bx-shell { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 20px; align-items: start; }
-        .bx-nav { position: sticky; top: 112px; display: flex; flex-direction: column; gap: 2px; padding: 10px; background: #ffffff; border: 1px solid #e5e7eb; border-radius: 14px; }
-        .bx-nav a { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 9px; color: #334155; font-size: 13px; font-weight: 500; text-decoration: none; transition: background .15s ease, color .15s ease; }
-        .bx-nav a .dashicons { font-size: 17px; width: 17px; height: 17px; color: #94a3b8; }
-        .bx-nav a:hover { background: #f1f5f9; color: #0f172a; }
-        .bx-nav a.is-active { background: #eff6ff; color: #0074FD; }
-        .bx-nav a.is-active .dashicons { color: #0074FD; }
-        .bx-nav a:focus { box-shadow: none; outline: 2px solid #bfdbfe; }
-
-        .bx-card { background: #ffffff; border: 1px solid #e5e7eb; border-radius: 14px; overflow: hidden; margin-bottom: 20px; box-shadow: 0 1px 2px rgba(15,23,42,.04); }
-        .bx-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 22px; border-bottom: 1px solid #f1f5f9; background: #ffffff; }
-        .bx-header h2 { margin: 0; font-size: 16px; font-weight: 650; color: #0f172a; }
-        .bx-badge { padding: 4px 10px; border-radius: 999px; background: #f1f5f9; color: #475569; font-size: 11px; font-weight: 600; white-space: nowrap; }
-        .bx-body { padding: 8px 22px 22px; }
-        .bx-grid-field { display: flex; justify-content: space-between; align-items: center; gap: 24px; padding: 14px 0; border-bottom: 1px solid #f1f5f9; }
-        .bx-grid-field:last-child { border-bottom: none; }
-        .bx-grid-field > div:first-child { flex: 1 1 auto; min-width: 0; }
-        .bx-label-title { margin-bottom: 3px; font-size: 14px; font-weight: 600; color: #0f172a; }
-        .bx-label-desc { font-size: 12.5px; line-height: 1.5; color: #64748b; }
-        .bx-label-desc a { color: #0074FD; text-decoration: none; }
-
-        .bx-switch { position: relative; display: inline-block; flex: 0 0 40px; width: 40px; min-width: 40px; height: 22px; }
-        .bx-switch input { opacity: 0; width: 0; height: 0; }
-        .bx-slider { position: absolute; top: 0; left: 0; right: 0; bottom: 0; border-radius: 22px; background: #cbd5e1; cursor: pointer; transition: .25s; }
-        .bx-slider:before { position: absolute; content: ""; left: 3px; bottom: 3px; width: 16px; height: 16px; border-radius: 50%; background: #ffffff; box-shadow: 0 1px 2px rgba(0,0,0,.2); transition: .25s; }
-        input:checked + .bx-slider { background: #0074FD; }
-        input:checked + .bx-slider:before { transform: translateX(18px); }
-        .bx-input, .bx-wrap select.bx-input { min-height: 36px; padding: 7px 11px; border: 1px solid #d7dde5; border-radius: 9px; background: #ffffff; font-size: 13px; color: #0f172a; outline: none; box-shadow: none; }
-        .bx-input:focus { border-color: #0074FD; box-shadow: 0 0 0 3px rgba(0,116,253,.12); }
-        .bx-form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 15px; }
-        .bx-add-btn { margin-top: 4px; padding: 9px 16px; border: 1px dashed #cbd5e1; border-radius: 10px; background: #ffffff; color: #0f172a; font-weight: 600; cursor: pointer; }
-        .bx-add-btn:hover { border-color: #0074FD; color: #0074FD; }
-        .bx-color-wrap { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; color: #475569; }
-        .bx-color-input { width: 34px; height: 34px; padding: 0; border: 1px solid #d7dde5; border-radius: 9px; background: transparent; cursor: pointer; }
-
-        /* Module tiles */
-        .bx-group { margin-top: 18px; }
-        .bx-group-title { margin: 0 0 10px; font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: #94a3b8; }
-        .bx-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-        .bx-tiles .bx-grid-field { align-items: flex-start; padding: 14px 16px; border: 1px solid #eef1f5; border-radius: 12px; background: #fbfcfd; }
-        .bx-tiles .bx-grid-field:last-child { border-bottom: 1px solid #eef1f5; }
-
-        /* Collapsible sections */
-        .bx-section { margin-top: 14px; border: 1px solid #eef1f5; border-radius: 12px; background: #ffffff; }
-        .bx-section > summary { display: flex; align-items: center; justify-content: flex-start; gap: 10px; padding: 14px 16px; cursor: pointer; list-style: none; font-size: 14px; font-weight: 600; }
-        .bx-section > summary::-webkit-details-marker { display: none; }
-        .bx-section > summary small { margin-left: 8px; font-weight: 500; color: #94a3b8; }
-        .bx-section > summary:after { content: ""; margin-left: auto; width: 8px; height: 8px; border-right: 2px solid #94a3b8; border-bottom: 2px solid #94a3b8; transform: rotate(45deg); transition: transform .2s ease; }
-        .bx-section[open] > summary:after { transform: rotate(-135deg); }
-        .bx-section-body { padding: 0 16px 14px; border-top: 1px solid #f1f5f9; }
-        .bx-notice-inline { margin: 14px 0 4px; padding: 10px 14px; border-radius: 10px; background: #fff7ed; color: #9a3412; font-size: 13px; }
-
-        /* Sticky button rows */
-        .sb-btn-box { margin: 12px 0; padding: 12px; border: 1px solid #eef1f5; border-radius: 12px; background: #fbfcfd; }
-        .sb-btn-main { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-        .sb-drag { cursor: grab; color: #94a3b8; }
-        .sb-ico-prev { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 36px; width: 36px; height: 36px; border-radius: 50%; color: #ffffff; }
-        .sb-ico-prev svg, .sb-ico-prev img { width: 18px; height: 18px; }
-        .sb-ico-prev img { object-fit: contain; }
-        .sb-btn-main .sb-icon-pick { width: 170px; }
-        .sb-btn-main .sb-label { width: 130px; }
-        .sb-btn-main .sb-link { flex: 1 1 200px; min-width: 160px; }
-        .sb-chip { position: relative; display: inline-flex; width: 34px; height: 34px; border: 1px solid #d7dde5; border-radius: 9px; overflow: hidden; cursor: pointer; }
-        .sb-chip input { position: absolute; top: -6px; left: -6px; width: 46px; height: 46px; padding: 0; border: 0; cursor: pointer; }
-        .sb-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border: 1px solid #d7dde5; border-radius: 9px; background: #ffffff; color: #475569; cursor: pointer; }
-        .sb-icon-btn:hover { border-color: #0074FD; color: #0074FD; }
-        .sb-icon-btn.sb-remove:hover { border-color: #ef4444; color: #ef4444; }
-        .sb-btn-more { display: grid; gap: 10px; margin-top: 12px; padding-top: 12px; border-top: 1px dashed #e5e7eb; font-size: 12.5px; color: #475569; }
-        .sb-btn-more[hidden] { display: none; }
-        .sb-btn-more label { margin-right: 10px; }
-        .sb-more-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-        .sb-more-row strong { min-width: 110px; color: #0f172a; }
-
-        @media (max-width: 960px) {
-            .bx-shell { grid-template-columns: 1fr; }
-            .bx-nav { position: static; flex-direction: row; flex-wrap: wrap; }
-            .bx-tiles { grid-template-columns: 1fr; }
-            .bx-topbar { top: 46px; }
-        }
-    </style>
-
-    <div class="bx-wrap">
+    <div class="wrap bx-wrap">
+        <h1 class="screen-reader-text">Brandix Kit</h1>
+        <hr class="wp-header-end">
         <form method="post" action="options.php">
             <?php settings_errors('sb_options'); settings_fields('sb_settings_group'); ?>
 
-            <div class="bx-topbar">
-                <div class="bx-brand"><span class="bx-logo">B</span><div><strong>Brandix Kit</strong><small>Version <?php echo esc_html(BX_POWERKIT_DB_VERSION); ?></small></div></div>
-                <button type="submit" name="submit" class="bx-save">Save changes</button>
-            </div>
+            <?php bx_dash_hero($options); ?>
             <div class="bx-shell">
                 <nav class="bx-nav" aria-label="Brandix Kit sections">
-                    <a href="#modules" data-tab="modules"><span class="dashicons dashicons-screenoptions"></span>Modules</a>
-                    <a href="#sticky" data-tab="sticky"><span class="dashicons dashicons-format-chat"></span>Sticky Buttons</a>
-                    <a href="#page404" data-tab="page404"><span class="dashicons dashicons-warning"></span>404 Page</a>
-                    <a href="#replace" data-tab="replace"><span class="dashicons dashicons-randomize"></span>Search &amp; Replace</a>
-                    <a href="#images" data-tab="images"><span class="dashicons dashicons-format-image"></span>Images</a>
-                    <a href="#security" data-tab="security"><span class="dashicons dashicons-shield"></span>Security</a>
-                    <a href="#logs" data-tab="logs"><span class="dashicons dashicons-list-view"></span>Logs &amp; Activity</a>
-                    <a href="#email" data-tab="email"><span class="dashicons dashicons-email-alt"></span>Email Delivery</a>
+                    <a href="#overview" data-tab="overview"><?php echo bx_ui_icon('chart'); ?>Overview</a>
+                    <a href="#modules" data-tab="modules"><?php echo bx_ui_icon('grid'); ?>Modules</a>
+                    <a href="#sticky" data-tab="sticky"><?php echo bx_ui_icon('chat'); ?>Sticky Buttons</a>
+                    <a href="#page404" data-tab="page404"><?php echo bx_ui_icon('warning'); ?>404 Page</a>
+                    <a href="#replace" data-tab="replace"><?php echo bx_ui_icon('replace'); ?>Search &amp; Replace</a>
+                    <a href="#images" data-tab="images"><?php echo bx_ui_icon('image'); ?>Images</a>
+                    <a href="#security" data-tab="security"><?php echo bx_ui_icon('shield'); ?>Security</a>
+                    <a href="#logs" data-tab="logs"><?php echo bx_ui_icon('list'); ?>Logs &amp; Activity</a>
+                    <a href="#email" data-tab="email"><?php echo bx_ui_icon('mail'); ?>Email Delivery</a>
                 </nav>
                 <div class="bx-panels">
 
-            <!-- 1. Master Feature Toggles -->
-            <div class="bx-card" data-tab="modules">
-                <div class="bx-header">
-                    <h2>Modules</h2>
-                    <span class="bx-badge">Turn features on or off</span>
-                </div>
-                <div class="bx-body">
-                    <div class="bx-group"><div class="bx-group-title">Frontend</div><div class="bx-tiles">
-                    <div class="bx-grid-field">
-                        <div>
-                            <div class="bx-label-title">Sticky Action Buttons (WhatsApp / Call / Custom)</div>
-                            <div class="bx-label-desc">Display dynamic detached action capsules on frontend.</div>
-                        </div>
-                        <label class="bx-switch">
-                            <input type="checkbox" id="bx-sticky-toggle" name="sb_options[enable_sticky_buttons]" value="1" <?php checked($options['enable_sticky_buttons'] ?? 1, 1); ?>>
-                            <span class="bx-slider"></span>
-                        </label>
-                    </div>
-                    <div class="bx-grid-field">
-                        <div>
-                            <div class="bx-label-title">Mobile Bottom Menu</div>
-                            <div class="bx-label-desc">App-style bottom bar on phones: centre circle + 2 links each side, ready-made designs, scroll show/hide. <?php if (!empty($options['enable_bottom_nav'])): ?><a href="<?php echo esc_url(admin_url('admin.php?page=brandix-bottom-nav')); ?>">Menu settings →</a><?php else: ?><em>Turn on and save to open menu settings.</em><?php endif; ?></div>
-                        </div>
-                        <label class="bx-switch">
-                            <input type="checkbox" name="sb_options[enable_bottom_nav]" value="1" <?php checked($options['enable_bottom_nav'] ?? 0, 1); ?>>
-                            <span class="bx-slider"></span>
-                        </label>
-                    </div>
-                    <div class="bx-grid-field">
-                        <div>
-                            <div class="bx-label-title">Cookie Consent Banner (UK GDPR / PECR)</div>
-                            <div class="bx-label-desc">Banner with Accept / Reject / Manage, Google Consent Mode v2 and tracker blocking. <?php if (!empty($options['enable_cookie_consent'])): ?><a href="<?php echo esc_url(admin_url('admin.php?page=brandix-cookie-consent')); ?>">Banner settings →</a><?php else: ?><em>Turn on and save to open banner settings.</em><?php endif; ?></div>
-                        </div>
-                        <label class="bx-switch">
-                            <input type="checkbox" name="sb_options[enable_cookie_consent]" value="1" <?php checked($options['enable_cookie_consent'] ?? 0, 1); ?>>
-                            <span class="bx-slider"></span>
-                        </label>
-                    </div>
-                    <div class="bx-grid-field">
-                        <div>
-                            <div class="bx-label-title">1-Click Under Construction Screen</div>
-                            <div class="bx-label-desc">Locks frontend into a 503 maintenance page for all visitors.</div>
-                        </div>
-                        <label class="bx-switch">
-                            <input type="checkbox" name="sb_options[maintenance_mode]" value="1" <?php checked($options['maintenance_mode'] ?? 0, 1); ?>>
-                            <span class="bx-slider"></span>
-                        </label>
-                    </div>
-                    <div class="bx-grid-field">
-                        <div>
-                            <div class="bx-label-title">Smart Regional Phone Field Validation</div>
-                            <div class="bx-label-desc">Elementor Pro form phone badge, flag, and digit length control (US/UK).</div>
-                        </div>
-                        <label class="bx-switch">
-                            <input type="checkbox" name="sb_options[phone_validation]" value="1" <?php checked($options['phone_validation'] ?? 0, 1); ?>>
-                            <span class="bx-slider"></span>
-                        </label>
-                    </div>
-                    </div></div>
-                    <div class="bx-group"><div class="bx-group-title">SEO & URLs</div><div class="bx-tiles">
-                    <div class="bx-grid-field">
-                        <div>
-                            <div class="bx-label-title">Page & Post Redirection System</div>
-                            <div class="bx-label-desc">Enables 301 redirection triggers even for drafts and trashed pages.</div>
-                        </div>
-                        <label class="bx-switch">
-                            <input type="checkbox" name="sb_options[enable_redirection]" value="1" <?php checked($options['enable_redirection'] ?? 1, 1); ?>>
-                            <span class="bx-slider"></span>
-                        </label>
-                    </div>
-                    <div class="bx-grid-field">
-                        <div>
-                            <div class="bx-label-title">URL Redirects (any old URL)</div>
-                            <div class="bx-label-desc">Redirect URLs from old sites (e.g. <code>/services.html</code>), whole folders with <code>*</code>, or mark pages as 410 Gone. <?php if (!empty($options['enable_url_redirects'])): ?><a href="<?php echo esc_url(admin_url('admin.php?page=brandix-url-redirects')); ?>">Manage rules →</a><?php endif; ?></div>
-                        </div>
-                        <label class="bx-switch">
-                            <input type="checkbox" name="sb_options[enable_url_redirects]" value="1" <?php checked($options['enable_url_redirects'] ?? 0, 1); ?>>
-                            <span class="bx-slider"></span>
-                        </label>
-                    </div>
-                    <div class="bx-grid-field">
-                        <div>
-                            <div class="bx-label-title">Log 404 errors</div>
-                            <div class="bx-label-desc">Records broken URLs visitors and Google hit, so you can redirect them in one click. Needs URL Redirects on.</div>
-                        </div>
-                        <label class="bx-switch">
-                            <input type="checkbox" name="sb_options[log_404]" value="1" <?php checked($options['log_404'] ?? 0, 1); ?>>
-                            <span class="bx-slider"></span>
-                        </label>
-                    </div>
-                    <div class="bx-grid-field">
-                        <div>
-                            <div class="bx-label-title">SEO Trailing Slash "/" Stripper</div>
-                            <div class="bx-label-desc">301 enforces clean URLs while safeguarding homepages & subfolders.</div>
-                        </div>
-                        <label class="bx-switch">
-                            <input type="checkbox" name="sb_options[remove_trailing_slash]" value="1" <?php checked($options['remove_trailing_slash'] ?? 0, 1); ?>>
-                            <span class="bx-slider"></span>
-                        </label>
-                    </div>
-                    <div class="bx-grid-field">
-                        <div>
-                            <div class="bx-label-title">Auto Image Alt Text & Title Generator</div>
-                            <div class="bx-label-desc">Automatically cleans uploaded image filenames and sets them as SEO Alt text.</div>
-                        </div>
-                        <label class="bx-switch">
-                            <input type="checkbox" name="sb_options[auto_alt_tag]" value="1" <?php checked($options['auto_alt_tag'] ?? 0, 1); ?>>
-                            <span class="bx-slider"></span>
-                        </label>
-                    </div>
-                    </div></div>
-                    <div class="bx-group"><div class="bx-group-title">Productivity</div><div class="bx-tiles">
-                    <div class="bx-grid-field">
-                        <div>
-                            <div class="bx-label-title">1-Click Elementor & Post Duplicator</div>
-                            <div class="bx-label-desc">Enables 'Duplicate' action row on all pages/posts.</div>
-                        </div>
-                        <label class="bx-switch">
-                            <input type="checkbox" name="sb_options[enable_duplicator]" value="1" <?php checked($options['enable_duplicator'] ?? 1, 1); ?>>
-                            <span class="bx-slider"></span>
-                        </label>
-                    </div>
-                    </div></div>
-                </div>
-            </div>
+            <?php bx_dash_overview($options); ?>
+            <?php bx_dash_module_cards($options); ?>
 
 
             <!-- 404 Page -->
@@ -1622,7 +1419,7 @@ function sb_admin_dashboard_page() {
                     <span class="bx-badge">Dynamic Text Engine</span>
                 </div>
                 <div class="bx-body">
-                    <div style="margin-bottom: 15px; padding: 12px; background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; font-size: 13px; color: #166534;">
+                    <div style="margin-bottom: 15px; padding: 12px; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; font-size: 13px; color: #005fd1;">
                         <strong>Tip for Copyright Year:</strong> Use this shortcode in your footer for the current year: <code>[bux_current_year]</code>
                     </div>
 
@@ -2056,7 +1853,11 @@ function sb_admin_dashboard_page() {
                         <label class="bx-switch"><input type="checkbox" name="sb_options[enable_audit_log]" value="1" <?php checked($options['enable_audit_log'] ?? 1, 1); ?>><span class="bx-slider"></span></label>
                     </div>
                     <div class="bx-grid-field">
-                        <div><div class="bx-label-title">Log Retention</div><div class="bx-label-desc">Automatically removes old email, login and audit records.</div></div>
+                        <div><div class="bx-label-title">Form Submissions</div><div class="bx-label-desc">Saves Brandix Form entries and shows the Form Submissions menu (needs Site Builder on). Off: new entries are not saved and the menu is hidden; older entries are kept.</div></div>
+                        <label class="bx-switch"><input type="checkbox" name="sb_options[enable_form_submissions]" value="1" <?php checked($options['enable_form_submissions'] ?? 1, 1); ?>><span class="bx-slider"></span></label>
+                    </div>
+                    <div class="bx-grid-field">
+                        <div><div class="bx-label-title">Log Retention</div><div class="bx-label-desc">Automatically removes old email, login and audit records. Form submissions are not removed.</div></div>
                         <select name="sb_options[log_retention_days]" class="bx-input">
                             <?php foreach ([30,60,90] as $days): ?><option value="<?php echo esc_attr($days); ?>" <?php selected((int)($options['log_retention_days'] ?? 90), $days); ?>><?php echo esc_html($days); ?> days</option><?php endforeach; ?>
                         </select>
@@ -2121,10 +1922,9 @@ function sb_admin_dashboard_page() {
             </div>
             <style>.bx-mailer-choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:12px}.bx-mailer-choice{padding:16px;border:1px solid #cbd5e1;border-radius:8px;cursor:pointer}.bx-mailer-choice:has(input:checked){border-color:#0074FD;background:#eff6ff}.bx-provider-panel{margin-top:20px;padding:20px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px}.bx-provider-panel[hidden],#bx-smtp-credentials[hidden]{display:none!important}@media(max-width:600px){.bx-mailer-choices,.bx-form-row{grid-template-columns:1fr}}</style>
 
-
-                <p><button type="submit" name="submit" class="bx-save">Save changes</button></p>
                 </div>
             </div>
+            <div class="bx-savebar" hidden><span>You have unsaved changes</span><button type="submit" name="submit" class="bx-save">Save changes</button></div>
         </form>
     </div>
 
@@ -2205,7 +2005,7 @@ function sb_admin_dashboard_page() {
 
         // Tabs
         function bxShowTab(tab) {
-            if (!$('.bx-card[data-tab="' + tab + '"]').length) tab = 'modules';
+            if (!$('.bx-card[data-tab="' + tab + '"]').length) tab = 'overview';
             $('.bx-card[data-tab]').hide().filter('[data-tab="' + tab + '"]').show();
             $('.bx-nav a').removeClass('is-active').filter('[data-tab="' + tab + '"]').addClass('is-active');
             try { localStorage.setItem('bxKitTab', tab); } catch (e) {}
@@ -2214,7 +2014,7 @@ function sb_admin_dashboard_page() {
         $('.bx-nav a, .bx-go-tab').on('click', function(e) { e.preventDefault(); bxShowTab($(this).data('tab')); window.scrollTo(0, 0); });
         var bxStart = (location.hash || '').replace('#', '');
         if (!bxStart) { try { bxStart = localStorage.getItem('bxKitTab') || ''; } catch (e) {} }
-        bxShowTab(bxStart || 'modules');
+        bxShowTab(bxStart || 'overview');
     });
     </script>
     <?php
@@ -2381,7 +2181,7 @@ function bx_log_bulk_form_open($log) {
 
 /** "Delete selected" button. */
 function bx_log_bulk_button() {
-    echo '<button type="submit" class="button bx-bulk-delete" style="color:#b91c1c;border-color:#fca5a5;">Delete Selected</button>';
+    echo '<button type="submit" class="button bx-bulk-delete">Delete Selected</button>';
 }
 
 /** Success notice after a delete. */
@@ -2424,15 +2224,15 @@ function bx_admin_email_logs_page() {
 
     $logs = $wpdb->get_results($wpdb->prepare("SELECT * FROM %i ORDER BY sent_at DESC LIMIT 100", $table), ARRAY_A);
     ?>
-    <div class="wrap">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin:15px 0;">
-            <h1 style="font-size:22px; font-weight:700; margin:0;">Global Outgoing Email Logs</h1>
-            <a href="<?php echo esc_url(wp_nonce_url(admin_url('admin.php?page=brandix-email-logs&bx_clear_logs=1'), 'bx_clear_email_logs')); ?>" class="button" onclick="return confirm('Clear all logs?');">Clear All Logs</a>
+    <div class="wrap bx-page">
+        <div class="bx-page-head">
+            <h1>Global Outgoing Email Logs</h1>
+            <a href="<?php echo esc_url(wp_nonce_url(admin_url('admin.php?page=brandix-email-logs&bx_clear_logs=1'), 'bx_clear_email_logs')); ?>" class="button bx-danger" onclick="return confirm('Clear all logs?');">Clear All Logs</a>
         </div>
         <?php bx_log_deleted_notice(); ?>
-        <p style="color:#64748b;">Captures all outgoing emails across Elementor, WooCommerce, WPForms, Contact Form 7, and Core WordPress.</p>
+        <p>Captures all outgoing emails across Elementor, WooCommerce, WPForms, Contact Form 7, and Core WordPress.</p>
         <?php bx_log_bulk_form_open('email'); ?>
-        <p><?php bx_log_bulk_button(); ?></p>
+        <div class="bx-actions"><?php bx_log_bulk_button(); ?></div>
         <table class="wp-list-table widefat fixed striped">
             <thead>
                 <tr>
@@ -2466,15 +2266,15 @@ function bx_admin_email_logs_page() {
                         <td>#<?php echo esc_html($row['id']); ?></td>
                         <td><strong><?php echo esc_html($row['to_email']); ?></strong></td>
                         <td><?php echo esc_html($row['subject']); ?></td>
-                        <td><span style="color:<?php echo $row['status'] === 'Failed' ? '#dc2626' : '#15803d'; ?>; font-weight:700;"><?php echo esc_html($row['status']); ?></span></td>
+                        <td><span class="bx-tag<?php echo $row['status'] === 'Failed' ? ' is-bad' : ''; ?>"><?php echo esc_html($row['status']); ?></span></td>
                         <td><?php echo esc_html($row['sent_at']); ?></td>
                         <td style="text-align:center;">
                             <button type="button" class="button button-small bx-view-mail-btn" data-message="<?php echo esc_attr($formatted_message); ?>" data-subject="<?php echo esc_attr($row['subject']); ?>">View Message</button>
-                            <a href="<?php echo esc_url(bx_log_delete_url('email', $row['id'])); ?>" class="button button-small" style="color:#b91c1c;" onclick="return confirm('Delete this email record?');">Delete</a>
+                            <a href="<?php echo esc_url(bx_log_delete_url('email', $row['id'])); ?>" class="button button-small bx-danger" onclick="return confirm('Delete this email record?');">Delete</a>
                         </td>
                     </tr>
                 <?php endforeach; else: ?>
-                    <tr><td colspan="7" style="text-align:center; padding:20px;">No outgoing email records logged yet.</td></tr>
+                    <tr class="bx-empty-row"><td colspan="7">No outgoing email records logged yet.</td></tr>
                 <?php endif; ?>
             </tbody>
         </table>
@@ -2531,21 +2331,21 @@ function bx_admin_activity_page() {
     $records = $show_login ? $wpdb->get_results($wpdb->prepare("SELECT * FROM %i ORDER BY login_time DESC LIMIT 100", $login_table), ARRAY_A) : [];
     $audit_records = $show_audit ? $wpdb->get_results($wpdb->prepare("SELECT * FROM %i ORDER BY action_time DESC LIMIT 300", $audit_table), ARRAY_A) : [];
     ?>
-    <div class="wrap">
-        <h1 style="font-size:22px;font-weight:700;margin:15px 0 5px;">User Activity & Audit Log</h1>
-        <p style="color:#64748b;">Tracks user logins, IP/location, content changes, and plugin activity.</p>
+    <div class="wrap bx-page">
+        <h1>User Activity & Audit Log</h1>
+        <p>Tracks user logins, IP/location, content changes, and plugin activity.</p>
         <?php bx_log_deleted_notice(); ?>
 
         <?php if ($show_audit): ?>
-        <div style="background:#fff;border:1px solid #e2e8f0;border-radius:8px;padding:18px;margin:20px 0;">
-            <h2 style="margin:0 0 6px;font-size:18px;">Content & Plugin Activity</h2>
-            <p style="color:#64748b;margin-top:0;">Shows who created, updated, deleted, published, trashed, or restored content and who installed, updated, activated, deactivated, or deleted plugins.</p>
+        <div class="bx-card">
+            <h2>Content & Plugin Activity</h2>
+            <p>Shows who created, updated, deleted, published, trashed, or restored content and who installed, updated, activated, deactivated, or deleted plugins.</p>
             <?php bx_log_bulk_form_open('audit'); ?>
-            <p style="display:flex;gap:8px;">
+            <div class="bx-actions">
                 <?php bx_log_bulk_button(); ?>
-                <a class="button button-secondary" href="<?php echo esc_url(bx_log_clear_url('audit')); ?>" onclick="return confirm('Clear all content and plugin audit logs?');">Clear All Audit Logs</a>
-            </p>
-            <table class="wp-list-table widefat fixed striped" style="margin-top:15px;">
+                <a class="button button-secondary bx-danger" href="<?php echo esc_url(bx_log_clear_url('audit')); ?>" onclick="return confirm('Clear all content and plugin audit logs?');">Clear All Audit Logs</a>
+            </div>
+            <table class="wp-list-table widefat fixed striped">
                 <thead>
                     <tr>
                         <th style="width:30px;"><input type="checkbox" class="bx-check-all"></th>
@@ -2565,19 +2365,19 @@ function bx_admin_activity_page() {
                         <td><input type="checkbox" name="ids[]" value="<?php echo esc_attr($r['id']); ?>"></td>
                         <td><?php echo esc_html($r['id']); ?></td>
                         <td><strong><?php echo esc_html($r['user_login']); ?></strong></td>
-                        <td><span style="display:inline-block;padding:4px 8px;border-radius:4px;background:#eef2ff;color:#3730a3;font-size:11px;font-weight:700;"><?php echo esc_html($r['action_type']); ?></span></td>
+                        <td><span class="bx-tag"><?php echo esc_html($r['action_type']); ?></span></td>
                         <td>
                             <strong><?php echo esc_html($r['object_name'] ?: '(No title)'); ?></strong>
-                            <?php if (!empty($r['object_id'])): ?><div style="font-size:11px;color:#64748b;margin-top:3px;">ID: <?php echo esc_html($r['object_id']); ?></div><?php endif; ?>
-                            <?php if (!empty($r['object_url'])): ?><div style="font-size:11px;margin-top:3px;"><a href="<?php echo esc_url($r['object_url']); ?>" target="_blank" rel="noopener noreferrer">View / Edit</a></div><?php endif; ?>
+                            <?php if (!empty($r['object_id'])): ?><div class="bx-sub">ID: <?php echo esc_html($r['object_id']); ?></div><?php endif; ?>
+                            <?php if (!empty($r['object_url'])): ?><div class="bx-sub"><a href="<?php echo esc_url($r['object_url']); ?>" target="_blank" rel="noopener noreferrer">View / Edit</a></div><?php endif; ?>
                         </td>
                         <td><?php echo esc_html(ucfirst($r['object_type'])); ?></td>
                         <td><code><?php echo esc_html($r['user_ip']); ?></code></td>
                         <td><?php echo esc_html($r['action_time']); ?></td>
-                        <td style="text-align:center;"><a href="<?php echo esc_url(bx_log_delete_url('audit', $r['id'])); ?>" class="button button-small" style="color:#b91c1c;" onclick="return confirm('Delete this record?');">Delete</a></td>
+                        <td style="text-align:center;"><a href="<?php echo esc_url(bx_log_delete_url('audit', $r['id'])); ?>" class="button button-small bx-danger" onclick="return confirm('Delete this record?');">Delete</a></td>
                     </tr>
                 <?php endforeach; else: ?>
-                    <tr><td colspan="9" style="text-align:center;padding:20px;">No content or plugin activity recorded yet.</td></tr>
+                    <tr class="bx-empty-row"><td colspan="9">No content or plugin activity recorded yet.</td></tr>
                 <?php endif; ?>
                 </tbody>
             </table>
@@ -2586,15 +2386,15 @@ function bx_admin_activity_page() {
         <?php endif; ?>
 
         <?php if ($show_login): ?>
-        <div style="background:#fff;border:1px solid #e2e8f0;border-radius:8px;padding:18px;margin:20px 0;">
-            <h2 style="margin:0 0 6px;font-size:18px;">Login Activity & Geolocation</h2>
-            <p style="color:#64748b;margin-top:0;">Tracks username, IP address, country, city and login timestamp.</p>
+        <div class="bx-card">
+            <h2>Login Activity & Geolocation</h2>
+            <p>Tracks username, IP address, country, city and login timestamp.</p>
             <?php bx_log_bulk_form_open('login'); ?>
-            <p style="display:flex;gap:8px;">
+            <div class="bx-actions">
                 <?php bx_log_bulk_button(); ?>
-                <a class="button button-secondary" href="<?php echo esc_url(bx_log_clear_url('login')); ?>" onclick="return confirm('Clear all login activity logs?');">Clear All Login Logs</a>
-            </p>
-            <table class="wp-list-table widefat fixed striped" style="margin-top:15px;">
+                <a class="button button-secondary bx-danger" href="<?php echo esc_url(bx_log_clear_url('login')); ?>" onclick="return confirm('Clear all login activity logs?');">Clear All Login Logs</a>
+            </div>
+            <table class="wp-list-table widefat fixed striped">
                 <thead>
                     <tr>
                         <th style="width:30px;"><input type="checkbox" class="bx-check-all"></th>
@@ -2615,10 +2415,10 @@ function bx_admin_activity_page() {
                         <td><code><?php echo esc_html($r['user_ip']); ?></code></td>
                         <td><?php echo esc_html($r['city'] . ', ' . $r['country']); ?></td>
                         <td><?php echo esc_html($r['login_time']); ?></td>
-                        <td style="text-align:center;"><a href="<?php echo esc_url(bx_log_delete_url('login', $r['id'])); ?>" class="button button-small" style="color:#b91c1c;" onclick="return confirm('Delete this record?');">Delete</a></td>
+                        <td style="text-align:center;"><a href="<?php echo esc_url(bx_log_delete_url('login', $r['id'])); ?>" class="button button-small bx-danger" onclick="return confirm('Delete this record?');">Delete</a></td>
                     </tr>
                 <?php endforeach; else: ?>
-                    <tr><td colspan="7" style="text-align:center;padding:20px;">No user login activity recorded yet.</td></tr>
+                    <tr class="bx-empty-row"><td colspan="7">No user login activity recorded yet.</td></tr>
                 <?php endif; ?>
                 </tbody>
             </table>
@@ -2741,10 +2541,10 @@ function bx_admin_redirections_page() {
         WHERE pm.meta_key = '_bx_redirect_url' AND pm.meta_value != ''
     ", ARRAY_A);
     ?>
-    <div class="wrap">
-        <h1 style="font-size:22px; font-weight:700; margin:15px 0 5px;">Active 301 Redirections & Traffic Hits</h1>
-        <p style="color:#64748b;">Complete list of all pages and posts currently configured with 301 redirects along with their live hit counts.</p>
-        <table class="wp-list-table widefat fixed striped" style="margin-top:15px;">
+    <div class="wrap bx-page">
+        <h1>Active 301 Redirections & Traffic Hits</h1>
+        <p>Complete list of all pages and posts currently configured with 301 redirects along with their live hit counts.</p>
+        <table class="wp-list-table widefat fixed striped">
             <thead>
                 <tr>
                     <th style="width:60px;">ID</th>
@@ -2764,17 +2564,17 @@ function bx_admin_redirections_page() {
                         <td>#<?php echo esc_html($redir['ID']); ?></td>
                         <td>
                             <strong><a href="<?php echo esc_url($edit_link); ?>" target="_blank"><?php echo esc_html($redir['post_title'] ?: '(No Title)'); ?></a></strong>
-                            <div style="font-size:11px; color:#64748b; margin-top:2px;">Status: <?php echo esc_html(ucfirst($redir['post_status'])); ?></div>
+                            <div class="bx-sub">Status: <?php echo esc_html(ucfirst($redir['post_status'])); ?></div>
                         </td>
-                        <td><span style="background:#e0f2fe; color:#0369a1; padding:2px 8px; border-radius:4px; font-size:11px; font-weight:600;"><?php echo esc_html(ucfirst($redir['post_type'])); ?></span></td>
-                        <td><a href="<?php echo esc_url($redir['target_url']); ?>" target="_blank" style="color:#0074FD;"><?php echo esc_html($redir['target_url']); ?></a></td>
-                        <td style="text-align:center;"><span style="background:#dcfce7; color:#166534; padding:3px 10px; border-radius:12px; font-weight:700; font-size:12px;"><?php echo esc_html($hits); ?></span></td>
+                        <td><span class="bx-tag is-off"><?php echo esc_html(ucfirst($redir['post_type'])); ?></span></td>
+                        <td><a href="<?php echo esc_url($redir['target_url']); ?>" target="_blank"><?php echo esc_html($redir['target_url']); ?></a></td>
+                        <td style="text-align:center;"><span class="bx-tag"><?php echo esc_html($hits); ?></span></td>
                         <td style="text-align:center;">
-                            <a href="<?php echo esc_url(wp_nonce_url(admin_url('admin.php?page=brandix-redirections&bx_remove_redirection=' . (int) $redir['ID']), 'bx_remove_redir_' . (int) $redir['ID'])); ?>" class="button button-small" style="color:#ef4444;" onclick="return confirm('Remove redirection for this page?');">Remove</a>
+                            <a href="<?php echo esc_url(wp_nonce_url(admin_url('admin.php?page=brandix-redirections&bx_remove_redirection=' . (int) $redir['ID']), 'bx_remove_redir_' . (int) $redir['ID'])); ?>" class="button button-small bx-danger" onclick="return confirm('Remove redirection for this page?');">Remove</a>
                         </td>
                     </tr>
                 <?php endforeach; else: ?>
-                    <tr><td colspan="6" style="text-align:center; padding:20px;">No active redirections configured yet. Use quick links in Pages/Posts list to add redirects.</td></tr>
+                    <tr class="bx-empty-row"><td colspan="6">No active redirections configured yet. Use quick links in Pages/Posts list to add redirects.</td></tr>
                 <?php endif; ?>
             </tbody>
         </table>
@@ -2841,7 +2641,9 @@ add_action('wp_footer', function() {
     // Keep icons centred over the launcher when sizes differ
     $items_pad = ($toggle && !$card && !$horiz && $shape !== 'pill') ? max(0, round(($L - $size) / 2)) : 0;
     // Wrapper placement and direction
-    $vcss = $vpos === 'top' ? 'top:' . (int) $s['offset_bottom'] . 'px;' : ($vpos === 'middle' ? 'top:0;bottom:0;margin:auto 0;height:max-content;' : 'bottom:' . (int) $s['offset_bottom'] . 'px;');
+    $vcss = $vpos === 'top' ? 'top:' . (int) $s['offset_bottom'] . 'px;' : ($vpos === 'middle' ? 'top:0;bottom:0;margin:auto 0;height:max-content;'
+        // Bottom positions move up for the mobile bottom menu (--bx-nav-space) and the cookie bar (--bx-cc-lift).
+        : 'bottom:max(var(--bx-nav-space,0px),calc(' . (int) $s['offset_bottom'] . 'px + var(--bx-cc-lift,0px)));transition:bottom .2s;');
     if ($horiz) {
         $wrap_dir = $is_left ? 'row' : 'row-reverse'; $items_dir = $wrap_dir; $wrap_align = 'center'; $items_align = 'center';
     } else {
@@ -3218,7 +3020,8 @@ add_action('admin_footer', function() {
             e.preventDefault();
             var $btn = $(this);
             var post_id = $btn.data('post-id');
-            var current_url = $btn.data('current-url') || '';
+            // .attr(), not .data(): jQuery caches .data() and would keep showing the old URL after a save.
+            var current_url = $btn.attr('data-current-url') || '';
 
             var new_url = window.prompt("Enter Target URL (Leave empty to remove redirect):", current_url);
             if (new_url === null) return;

@@ -332,7 +332,7 @@ add_action('wp_footer', function () {
         @media (max-width:<?php echo (int) $bp; ?>px){
             <?php if (!empty($s['body_space'])): ?>body{padding-bottom:<?php echo (int) $reserve; ?>px}<?php endif; ?>
             /* Keep Brandix sticky buttons above the menu */
-            #bx-sticky{bottom:<?php echo (int) ($reserve + 16); ?>px!important}
+            html{--bx-nav-space:<?php echo (int) ($reserve + 16); ?>px}
         }
     </style>
     <?php if ($s['scroll'] !== 'always'): ?>
@@ -414,7 +414,7 @@ function bx_bnav_admin_page() {
         .bxn-color input[type=color]{width:34px;height:26px;padding:0;border:0;background:none}
         @media(max-width:782px){.bxn-items-table td{display:block}.bxn-items-table thead{display:none}}
     </style>
-    <div class="wrap bxn-wrap">
+    <div class="wrap bxn-wrap bx-page">
         <h1>Mobile Bottom Menu</h1>
         <p class="bxn-help">Shows on phones only (or phones + tablets). Centre circle + 2 links on each side.</p>
         <?php settings_errors(); ?>

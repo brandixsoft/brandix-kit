@@ -367,7 +367,7 @@ function bx_redir_admin_page() {
         .bx-r-help{color:#64748b;font-size:13px;margin:6px 0 0}
         @media(max-width:782px){.bx-r-grid{grid-template-columns:1fr}}
     </style>
-    <div class="wrap bx-r-wrap">
+    <div class="wrap bx-r-wrap bx-page">
         <h1>URL Redirects &amp; 404 Log</h1>
         <?php if (!$enabled): ?>
             <div class="notice notice-warning"><p>The URL Redirects module is <strong>off</strong>. Turn it on in <a href="<?php echo esc_url(admin_url('admin.php?page=brandix-powerkit')); ?>">Brandix Kit → Master Utility Modules</a>. Rules can still be prepared here.</p></div>

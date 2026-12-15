@@ -176,7 +176,7 @@ add_action('wp_footer', function () {
         #bx-cc-fab[hidden]{display:none}
         @media(max-width:600px){#bx-cc.bx-cc-bar{padding:16px}.bx-cc-btns button{flex:1 1 auto}}
         /* Lift the Brandix sticky buttons above the banner while it is open. */
-        html.bx-cc-shown .bx-sticky-wrapper{bottom:calc(25px + var(--bx-cc-h,0px))!important;transition:bottom .2s}
+        html.bx-cc-shown{--bx-cc-lift:var(--bx-cc-h,0px)}
     </style>
     <div id="bx-cc" class="bx-cc-<?php echo esc_attr($pos); ?>" role="dialog" aria-modal="false" aria-labelledby="bx-cc-title" aria-describedby="bx-cc-msg" hidden>
         <div class="bx-cc-inner">
@@ -443,7 +443,7 @@ function bx_cc_admin_page() {
         echo '<tr><th scope="row">' . esc_html($label) . '</th><td><label><input type="checkbox" name="bx_cookie_options[' . esc_attr($k) . ']" value="1" ' . checked(!empty($o[$k]), true, false) . '> ' . esc_html($desc) . '</label></td></tr>';
     };
     ?>
-    <div class="wrap">
+    <div class="wrap bx-page">
         <h1>Cookie Consent</h1>
         <?php if (!bx_cc_enabled()): ?>
             <div class="notice notice-warning"><p>The banner is <strong>off</strong>. Turn on "Cookie Consent Banner" in <a href="<?php echo esc_url(admin_url('admin.php?page=brandix-powerkit')); ?>">Brandix Kit → Master Utility Modules</a>.</p></div>
