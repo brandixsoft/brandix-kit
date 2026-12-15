@@ -408,6 +408,7 @@ function bx_dash_modules() {
             'enable_url_redirects'  => ['replace', 'URL Redirects', 'Redirect any old URL or folder, or mark pages as 410 Gone.', 0, 'brandix-url-redirects'],
             'log_404'               => ['search', '404 Error Log', 'Records broken URLs so you can redirect them. Needs URL Redirects.', 0, ''],
             'auto_alt_tag'          => ['image', 'Auto Image Alt Text', 'Turns uploaded file names into alt text and titles.', 0, ''],
+            'remove_trailing_slash' => ['link', 'Trailing Slash Remover', '301 redirects URLs to the version without a trailing slash. Home page is untouched.', 0, ''],
             'enable_schema'         => ['map', 'Local Business Schema', 'Business details for Google on the home page.', 0, 'brandix-extras'],
         ],
         'Protection' => [

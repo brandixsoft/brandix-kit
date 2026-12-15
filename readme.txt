@@ -4,7 +4,7 @@ Tags: sticky buttons, redirects, cookie consent, smtp, image optimization
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 11.36
+Stable tag: 11.42
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -33,12 +33,16 @@ Updates are delivered from the Brandix Soft GitHub repository.
 
 == Changelog ==
 
+= 11.42 =
+* Restored: Trailing Slash Remover (Brandix Kit → Modules → SEO & URLs). Existing settings are kept.
+
 = 11.36 =
 * New dashboard design with an Overview tab: greeting, daily quote, charts for visitors, form entries, emails and blocked IP addresses.
 * New: module cards with search and Active / Inactive filters; unsaved changes bar.
 * New: cookie-free visitor counter (can be switched off in Modules).
 * New: unblock a single IP address from the dashboard.
-* Removed: Disable Comments and the trailing slash remover.
+* Removed: Disable Comments.
+* Core File Lockdown now works even when wp-config.php or the host sets DISALLOW_FILE_MODS / DISALLOW_FILE_EDIT to false.
 
 = 11.40 =
 * New: Login protection (attempt limit, IP block, failed login log).
@@ -74,9 +78,6 @@ Note: uploading these files changes the version, so the settings and database ch
 
 = 11.37 =
 * New Site Builder module (turn on in Modules): header & footer builder with display conditions, sticky/transparent header, popups (click, delay, scroll, exit intent), Brandix Form widget with email + saved submissions, Brandix Nav Menu widget with mobile hamburger, Custom CSS on every Elementor element, site-wide Custom CSS and reusable sections via [bx_template] shortcode. Lets sites run on free Elementor + Hello theme.
-
-= 11.36 =
-* Core File Lockdown now works even when wp-config.php or the host sets DISALLOW_FILE_MODS / DISALLOW_FILE_EDIT to false.
 
 = 11.35 =
 * Removed the Updates tab from the Brandix Kit dashboard. Updates always come from brandixsoft/brandix-kit and appear on the normal Plugins screen.

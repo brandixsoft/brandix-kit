@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Brandix PowerKit - Enterprise Agency Engine
  * Description: All-in-one professional agency utility: URL redirects & 404 log, cookie consent (Consent Mode v2), image optimizer, Sticky action buttons with detached labels, high-performance duplicator, 301 redirection manager with hit tracking, SEO alt tags, maintenance mode, advanced malware security lockdown, global email outcome logging, Google and Microsoft OAuth APIs, SMTP2GO API, Other SMTP, and multiple dynamic search & replace engine.
- * Version: 11.36
+ * Version: 11.42
  * Update URI: https://github.com
  * Requires at least: 6.2
  * Requires PHP: 7.4
@@ -31,7 +31,7 @@ function bx_client_ip() {
  * 1. Database Initialization & Schema Setup
  * Runs only on activation/version upgrade, not on every frontend request.
  */
-define('BX_POWERKIT_DB_VERSION', '11.36');
+define('BX_POWERKIT_DB_VERSION', '11.42');
 define('BX_POWERKIT_FILE', __FILE__);
 
 // Feature modules (each one checks its own on/off switch).
@@ -765,6 +765,60 @@ add_action('template_redirect', function() {
 }, 2);
 
 /**
+ * 9. SEO Trailing Slash Sanitizer & Canonical Sync
+ */
+add_action('init', function() {
+    $options = get_option('sb_options', []);
+    if (empty($options['remove_trailing_slash']) || is_admin()) return;
+
+    add_action('template_redirect', function() {
+        if (is_admin() || is_front_page() || is_home()) return;
+        // Never 301 a form POST — browsers would drop the submitted data.
+        $method = bx_request_method();
+        if (!in_array($method, ['GET', 'HEAD'], true)) return;
+
+        $request_uri = bx_request_uri();
+        $path = wp_parse_url($request_uri, PHP_URL_PATH);
+        $query = wp_parse_url($request_uri, PHP_URL_QUERY);
+
+        $home_path = wp_parse_url(home_url(), PHP_URL_PATH) ?: '';
+        $trimmed_home = untrailingslashit($home_path);
+
+        if ($path !== '/' && $path !== $trimmed_home . '/' && substr($path, -1) === '/') {
+            $new_path = rtrim($path, '/');
+            // Build from the configured home URL (not the Host header) so proxies/CDNs can't send users to wp-admin.
+            $home = wp_parse_url(home_url());
+            $redirect_url = ($home['scheme'] ?? 'https') . '://' . ($home['host'] ?? '') . (isset($home['port']) ? ':' . $home['port'] : '') . $new_path;
+
+            if (!empty($query)) $redirect_url .= '?' . $query;
+            wp_safe_redirect($redirect_url, 301);
+            exit;
+        }
+    }, 1);
+
+    add_filter('user_trailingslashit', function($url, $type_of_url) {
+        if ($url === home_url('/') || $url === home_url()) return $url;
+        return untrailingslashit($url);
+    }, 99, 2);
+
+    // Keep SEO plugin/core canonicals in sync with the no-trailing-slash policy.
+    add_filter('wpseo_canonical', function($url) {
+        if ($url === home_url('/') || $url === home_url()) return $url;
+        return untrailingslashit($url);
+    }, 99);
+
+    add_filter('rank_math/frontend/canonical', function($url) {
+        if ($url === home_url('/') || $url === home_url()) return $url;
+        return untrailingslashit($url);
+    }, 99);
+
+    add_filter('get_canonical_url', function($url) {
+        if ($url === home_url('/') || $url === home_url()) return $url;
+        return untrailingslashit($url);
+    }, 99);
+});
+
+/**
  * 10. Automated Image SEO Alt Text Generator
  */
 add_action('add_attachment', function($post_ID) {
@@ -1152,6 +1206,7 @@ function sb_sanitize_all_options($input) {
     $clean['enable_duplicator']     = !empty($input['enable_duplicator']) ? 1 : 0;
     $clean['enable_redirection']    = !empty($input['enable_redirection']) ? 1 : 0;
     $clean['auto_alt_tag']          = !empty($input['auto_alt_tag']) ? 1 : 0;
+    $clean['remove_trailing_slash'] = !empty($input['remove_trailing_slash']) ? 1 : 0;
     $clean['phone_validation']      = !empty($input['phone_validation']) ? 1 : 0;
     $clean['phone_region']          = in_array($input['phone_region'] ?? '', ['auto', 'gb', 'us', 'any'], true) ? $input['phone_region'] : 'auto';
     $clean['maintenance_mode']      = !empty($input['maintenance_mode']) ? 1 : 0;
